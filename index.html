@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Интерактивный Дашборд Данных</title>
+    <!-- Подключаем PapaParse для парсинга CSV -->
+    <script src="https://cdn.jsdelivr.net/npm/papaparse@5.3.2/papaparse.min.js"></script>
+    <!-- Подключаем Chart.js для графиков -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root {
+            --bg-color: #121212;
+            --panel-bg: #1e1e1e;
+            --text-color: #ffffff;
+            --text-muted: #aaaaaa;
+            --accent: #00bcd4;
+            --alert: #ff4d4d;
+            --success: #4caf50;
+        }
+        body, html {
+            margin: 0;
+            padding: 0;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            height: 100vh;
+            width: 100vw;
+            overflow: hidden; /* Без скроллов, все на одном экране */
+            display: flex;
+            flex-direction: column;
+        }
+        header {
+            padding: 10px 20px;
+            background-color: var(--panel-bg);
+            border-bottom: 1px solid #333;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        header h1 {
+            margin: 0;
+            font-size: 1.5rem;
+        }
+        .tabs {
+            display: flex;
+            gap: 10px;
+        }
+        .tab {
+            padding: 5px 15px;
+            background-color: #333;
+            border-radius: 5px;
+            cursor: pointer;
+            transition: background 0.3s;
+        }
+        .tab.active {
+            background-color: var(--accent);
+        }
+        .kpis {
+            display: flex;
+            gap: 20px;
+            padding: 15px 20px;
+            justify-content: space-around;
+        }
+        .kpi-card {
+            background-color: var(--panel-bg);
+            padding: 15px;
+            border-radius: 8px;
+            flex: 1;
+            text-align: center;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+            opacity: 0;
+            transform: translateY(20px);
+            animation: fadeIn 0.8s forwards;
+        }
+        .kpi-title {
+            font-size: 0.9rem;
+            color: var(--text-muted);
+            margin-bottom: 5px;
+        }
+        .kpi-value {
+            font-size: 2rem;
+            font-weight: bold;
+        }
+        .kpi-trend {
+            font-size: 0.85rem;
+            margin-top: 5px;
+        }
+        .charts-area {
+            flex: 1;
+            padding: 0 20px 20px 20px;
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 20px;
+            min-height: 0; /* Важно для flexbox-ребенка, чтобы не переполнял */
+        }
+        .chart-container {
+            background-color: var(--panel-bg);
+            border-radius: 8px;
+            padding: 15px;
+            position: relative;
+            opacity: 0;
+            transform: translateY(20px);
+            animation: fadeIn 0.8s forwards;
+            animation-delay: 0.3s;
+            display: flex;
+            flex-direction: column;
+        }
+        .chart-wrapper {
+            flex: 1;
+            position: relative;
+            min-height: 0;
+        }
+        
+        @keyframes fadeIn {
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+        .loading {
+            position: absolute;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 1.2rem;
+            color: var(--accent);
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>Авто-Дашборд <span id="status" style="font-size:0.8rem; color:var(--text-muted)">(Загрузка...)</span></h1>
+        <div class="tabs">
+            <div class="tab active">Основной набор</div>
+        </div>
+    </header>
+    
+    <div class="kpis" id="kpis-container">
+        <!-- Ключевые метрики будут здесь -->
+        <div class="loading">Анализ данных...</div>
+    </div>
+    
+    <div class="charts-area" id="charts-container">
+        <!-- Графики будут здесь -->
+    </div>
+
+    <script>
+        const CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQPxK2Y49liOz09Wa1FwdtmCCB_IfNIfGX1XLq-EhqXTEN4A-BbzeSftZDPXOEUCw/pub?output=csv';
+        let chartInstances = [];
+
+        async function fetchDataAndRender() {
+            document.getElementById('status').innerText = '(Обновление...)';
+            
+            Papa.parse(CSV_URL, {
+                download: true,
+                header: true,
+                dynamicTyping: true,
+                skipEmptyLines: true,
+                complete: function(results) {
+                    analyzeAndRender(results.data, results.meta.fields);
+                    document.getElementById('status').innerText = '(Обновлено ' + new Date().toLocaleTimeString() + ')';
+                },
+                error: function(err) {
+                    console.error('Ошибка загрузки', err);
+                    document.getElementById('status').innerText = '(Ошибка загрузки)';
+                }
+            });
+        }
+
+        function analyzeAndRender(data, fields) {
+            // Очистка старых данных
+            const kpisContainer = document.getElementById('kpis-container');
+            const chartsContainer = document.getElementById('charts-container');
+            kpisContainer.innerHTML = '';
+            chartsContainer.innerHTML = '';
+            chartInstances.forEach(c => c.destroy());
+            chartInstances = [];
+
+            if (!data || data.length === 0) {
+                kpisContainer.innerHTML = 'Нет данных';
+                return;
+            }
+
+            // Анализ колонок
+            let dateCol = null;
+            let numCols = [];
+
+            fields.forEach(f => {
+                let sample = data.map(row => row[f]).find(v => v !== null && v !== '');
+                if (sample === undefined) return;
+                
+                if (typeof sample === 'number') {
+                    numCols.push(f);
+                } else if (typeof sample === 'string' && (f.toLowerCase().includes('date') || f.toLowerCase().includes('дата') || !isNaN(Date.parse(sample)))) {
+                    dateCol = f;
+                }
+            });
+
+            if (!dateCol) dateCol = fields[0]; // Фолбэк на первую колонку как ось X
+
+            // Ограничиваем количество колонок, чтобы вместить в экран (максимум 4 для графиков)
+            const maxCols = Math.min(numCols.length, 4);
+            const colsToRender = numCols.slice(0, maxCols);
+
+            // Рендер KPI
+            colsToRender.forEach(col => {
+                let series = data.map(r => r[col]).filter(v => typeof v === 'number');
+                if (series.length < 2) return;
+                
+                let lastVal = series[series.length - 1];
+                let prevVal = series[series.length - 2];
+                let diff = lastVal - prevVal;
+                let pct = (prevVal !== 0) ? (diff / prevVal * 100).toFixed(1) : 0;
+                
+                let trendColor = diff > 0 ? 'var(--success)' : (diff < 0 ? 'var(--alert)' : 'var(--text-muted)');
+                let trendIcon = diff > 0 ? '▲' : (diff < 0 ? '▼' : '▬');
+
+                kpisContainer.innerHTML += `
+                    <div class="kpi-card">
+                        <div class="kpi-title">${col}</div>
+                        <div class="kpi-value">${Number.isInteger(lastVal) ? lastVal : lastVal.toFixed(2)}</div>
+                        <div class="kpi-trend" style="color: ${trendColor}">${trendIcon} ${Math.abs(diff).toFixed(2)} (${pct}%)</div>
+                    </div>
+                `;
+            });
+
+            // Настройка сетки для графиков
+            chartsContainer.style.gridTemplateColumns = colsToRender.length > 2 ? 'repeat(2, 1fr)' : '1fr';
+            chartsContainer.style.gridTemplateRows = colsToRender.length > 2 ? 'repeat(2, 1fr)' : '1fr';
+
+            // Рендер Графиков
+            colsToRender.forEach((col, index) => {
+                let rawSeries = data.map(r => r[col] || 0);
+                let labels = data.map(r => r[dateCol] || '');
+                
+                // Вычисление аномалий (Z-score > 2)
+                let mean = rawSeries.reduce((a, b) => a + b, 0) / rawSeries.length;
+                let stdDev = Math.sqrt(rawSeries.map(x => Math.pow(x - mean, 2)).reduce((a, b) => a + b) / rawSeries.length);
+                
+                let pointColors = rawSeries.map(v => Math.abs(v - mean) > 1.5 * stdDev ? 'var(--alert)' : 'var(--accent)');
+                let pointRadii = rawSeries.map(v => Math.abs(v - mean) > 1.5 * stdDev ? 5 : 2);
+
+                // Создаем контейнер
+                let div = document.createElement('div');
+                div.className = 'chart-container';
+                div.style.animationDelay = (0.2 + index * 0.1) + 's';
+                
+                div.innerHTML = `<div class="kpi-title" style="margin-bottom:10px;">Динамика: ${col}</div><div class="chart-wrapper"><canvas></canvas></div>`;
+                chartsContainer.appendChild(div);
+
+                let ctx = div.querySelector('canvas').getContext('2d');
+                let chart = new Chart(ctx, {
+                    type: 'line',
+                    data: {
+                        labels: labels,
+                        datasets: [{
+                            label: col,
+                            data: rawSeries,
+                            borderColor: 'var(--accent)',
+                            backgroundColor: 'rgba(0, 188, 212, 0.1)',
+                            pointBackgroundColor: pointColors,
+                            pointRadius: pointRadii,
+                            borderWidth: 2,
+                            fill: true,
+                            tension: 0.4 // Плавные линии
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: { display: false },
+                            tooltip: { mode: 'index', intersect: false }
+                        },
+                        scales: {
+                            x: { ticks: { color: 'var(--text-muted)' }, grid: { color: '#333' } },
+                            y: { ticks: { color: 'var(--text-muted)' }, grid: { color: '#333' } }
+                        }
+                    }
+                });
+                chartInstances.push(chart);
+            });
+        }
+
+        // Инициализация и авто-обновление каждые 60 секунд
+        fetchDataAndRender();
+        setInterval(fetchDataAndRender, 60000);
+    </script>
+</body>
+</html>
